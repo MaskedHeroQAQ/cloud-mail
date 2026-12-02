@@ -1,20 +1,24 @@
-import { env, createExecutionContext, waitOnExecutionContext, SELF } from 'cloudflare:test';
-import { describe, it, expect } from 'vitest';
-import worker from '../src';
+import { SELF } from 'cloudflare:test';
+import { describe, expect, it } from 'vitest';
+import emailUtils from '../src/utils/email-utils.js';
 
-describe('Hello World worker', () => {
-	it('responds with Hello World! (unit style)', async () => {
-		const request = new Request('http://example.com');
-		// Create an empty context to pass to `worker.fetch()`.
-		const ctx = createExecutionContext();
-		const response = await worker.fetch(request, env, ctx);
-		// Wait for all `Promise`s passed to `ctx.waitUntil()` to settle before running test assertions
-		await waitOnExecutionContext(ctx);
-		expect(await response.text()).toMatchInlineSnapshot(`"Hello World!"`);
+describe('mail list preview', () => {
+	it('keeps readable text and omits non-content elements', () => {
+		const html = '<head><title>Hidden</title></head><p>你好&nbsp;Mail &amp; &#x1F4E7;</p>' +
+			'<script>ignore</script><p>第二段</p>';
+
+		expect(emailUtils.htmlToListText(html)).toBe('你好 Mail & 📧 第二段');
 	});
 
-	it('responds with Hello World! (integration style)', async () => {
-		const response = await SELF.fetch('http://example.com');
-		expect(await response.text()).toMatchInlineSnapshot(`"Hello World!"`);
+	it('returns an empty preview for an absent body', () => {
+		expect(emailUtils.htmlToListText(null)).toBe('');
+	});
+});
+
+describe('mail Worker', () => {
+	it('rejects an image proxy request without a signature', async () => {
+		const response = await SELF.fetch('https://example.test/proxy');
+
+		expect(response.status).toBe(403);
 	});
 });
