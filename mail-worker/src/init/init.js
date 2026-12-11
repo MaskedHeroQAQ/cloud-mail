@@ -1,32 +1,39 @@
-import settingService from '../service/setting-service';
 import userService from '../service/user-service';
+import { emailIndexCheck, schemaCheck, settingsCheck } from './schema-check.mjs';
 
 const dbInit = {
 	async init(c) {
-
-		const secret = c.req.param('secret');
-
-		if (secret !== c.env.jwt_secret) {
-			return c.text('❌ JWT secret mismatch');
+		if (!(await this.isReady(c))) {
+			await this.intDB(c);
+			// Keep this outside the legacy table batch, which can skip old schema shapes.
+			if (!(await c.env.db.prepare(emailIndexCheck).first('ready'))) {
+				await c.env.db.prepare(
+					'CREATE UNIQUE INDEX IF NOT EXISTS idx_user_email_unique_nocase ON user(email COLLATE NOCASE)'
+				).run();
+			}
+			await this.v2_3DB(c);
+			await this.v2_4DB(c);
+			await this.v2_5DB(c);
+			await this.v2_6DB(c);
+			await this.v2_7DB(c);
+			await this.v2_8DB(c);
+			await this.v3_0DB(c);
+			await this.v3_1DB(c);
+			await this.v3_2DB(c);
+			await this.v3_3DB(c);
+			await this.v3_4DB(c);
+			await this.v3_5DB(c);
+			await this.v3_6DB(c);
+			if (!(await this.isReady(c))) {
+				throw new Error('Cloud Mail database migration is incomplete');
+			}
 		}
-
-		await this.intDB(c);
-		await this.v2_3DB(c);
-		await this.v2_4DB(c);
-		await this.v2_5DB(c);
-		await this.v2_6DB(c);
-		await this.v2_7DB(c);
-		await this.v2_8DB(c);
-		await this.v3_0DB(c);
-		await this.v3_1DB(c);
-		await this.v3_2DB(c);
-		await this.v3_3DB(c);
-		await this.v3_4DB(c);
-		await this.v3_5DB(c);
-		await this.v3_6DB(c);
 		await userService.initAdmin(c);
-		await settingService.refresh(c);
-		return c.text('success');
+	},
+
+	async isReady(c) {
+		const db = c.env.db;
+		return await db.prepare(schemaCheck).first('ready') && await db.prepare(settingsCheck).first('ready');
 	},
 
 	async v3_6DB(c) {
@@ -110,7 +117,6 @@ const dbInit = {
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_star_email_user ON star(email_id, user_id)`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_name_nocase ON email(name COLLATE NOCASE)`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_subject_nocase ON email(subject COLLATE NOCASE)`),
-				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_user_email_nocase ON user(email COLLATE NOCASE)`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_to_email_nocase ON email(to_email COLLATE NOCASE)`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_send_email_nocase ON email(send_email COLLATE NOCASE)`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_noone_id ON email(email_id) WHERE status = 7`),
@@ -454,7 +460,6 @@ const dbInit = {
 				`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_user_id_account_id ON email(user_id, account_id)`),
 				c.env.db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_account_email_nocase ON account (email COLLATE NOCASE)`),
-				c.env.db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_user_email_nocase ON user (email COLLATE NOCASE)`),
 				c.env.db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_setting_code ON reg_key(code COLLATE NOCASE)`),
 				c.env.db.prepare(`
 					INSERT INTO setting (
