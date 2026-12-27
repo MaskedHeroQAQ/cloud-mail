@@ -66,15 +66,21 @@ it('completes a partial 3.7 folder migration without deleting or enabling cleanu
 	await db.batch([
 		db.prepare("INSERT INTO email(user_id, account_id, type, subject, content, unread, send_email, recipient) VALUES (1,1,1,'Legacy','Keep me',0,'admin@example.test','[\"recipient@example.test\"]')"),
 		db.prepare('DROP TABLE folder'),
+		db.prepare('DROP TABLE cache'),
+		db.prepare('ALTER TABLE email DROP COLUMN summary'),
 		db.prepare('ALTER TABLE setting DROP COLUMN trash_clean_days'),
 	]);
 	expect(await db.prepare(legacySchemaCheck).first('ready')).toBe(1);
 	expect(await db.prepare(schemaCheck).first('ready')).toBe(0);
+	const before = await db.prepare('SELECT count(*) AS n FROM email').first('n');
 	const cached = await env.kv.get(kvConst.SETTING, 'json');
-	await env.kv.put(kvConst.SETTING, JSON.stringify({ ...cached, version: 300 }));
+	await env.kv.put(kvConst.SETTING, JSON.stringify({ ...cached, version: 306 }));
 	try {
 		expect((await config()).code).toBe(200);
 		expect(await db.prepare('SELECT count(*) AS n FROM folder').first('n')).toBe(0);
+		expect(await db.prepare('SELECT count(*) AS n FROM cache').first('n')).toBe(0);
+		expect(await db.prepare('SELECT count(*) AS n FROM email').first('n')).toBe(before);
+		expect(await db.prepare("SELECT summary FROM email WHERE subject = 'Legacy'").first('summary')).toBeNull();
 		expect(await db.prepare('SELECT trash_clean_days FROM setting').first('trash_clean_days')).toBe(0);
 		expect(await db.prepare("SELECT subject, content, unread, sender_email, to_email FROM email WHERE subject='Legacy'").first())
 			.toMatchObject({ subject: 'Legacy', content: 'Keep me', unread: 1, sender_email: 'admin@example.test', to_email: 'recipient@example.test' });
@@ -82,4 +88,30 @@ it('completes a partial 3.7 folder migration without deleting or enabling cleanu
 	} finally {
 		await db.prepare("DELETE FROM email WHERE subject='Legacy'").run();
 	}
+});
+
+it('adds summary and cache to a ready 3.7 database without rerunning historical backfills', async () => {
+	const db = env.db;
+	const config = async () => (await SELF.fetch('https://example.test/api/setting/websiteConfig', {
+		headers: { Authorization: 'public' },
+	})).json();
+	expect((await config()).code).toBe(200);
+	await db.batch([
+		db.prepare("INSERT INTO email(user_id, account_id, type, subject, content, unread, send_email) VALUES (1,1,1,'Prior 3.7 mail','<p>Original body</p>',0,'sender@example.test')"),
+		db.prepare('CREATE INDEX IF NOT EXISTS idx_email_subject_nocase ON email(subject COLLATE NOCASE)'),
+		db.prepare('DROP TABLE cache'),
+		db.prepare('ALTER TABLE email DROP COLUMN summary'),
+	]);
+	const rows = async () => (await db.prepare(
+		'SELECT email_id, subject, content, text, unread, sender_email, to_email FROM email ORDER BY email_id'
+	).all()).results;
+	const before = await rows();
+	const setting = await env.kv.get(kvConst.SETTING, 'json');
+	await env.kv.put(kvConst.SETTING, JSON.stringify({ ...setting, version: 306 }));
+	expect((await config()).code).toBe(200);
+	expect(await db.prepare(schemaCheck).first('ready')).toBe(1);
+	expect(await rows()).toEqual(before);
+	expect(await db.prepare("SELECT count(*) AS n FROM pragma_index_list('email') WHERE name='idx_email_subject_nocase'").first('n')).toBe(1);
+	expect((await config()).code).toBe(200);
+	expect(await rows()).toEqual(before);
 });

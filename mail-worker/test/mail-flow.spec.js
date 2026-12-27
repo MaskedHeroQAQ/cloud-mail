@@ -2,7 +2,7 @@
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { expect, it, vi } from 'vitest';
 import worker from '../src/index.js';
-import { emailConst, settingConst } from '../src/const/entity-const.js';
+import { emailConst, settingConst, userConst } from '../src/const/entity-const.js';
 import kvConst from '../src/const/kv-const.js';
 
 it('receives MIME into the signed-in mailbox and handles simulated outbound acceptance and rejection', async () => {
@@ -25,10 +25,10 @@ it('receives MIME into the signed-in mailbox and handles simulated outbound acce
 	vi.stubGlobal('fetch', network);
 
 	let token = 'public';
-	async function api(path, body) {
+	async function api(path, body, method = body === undefined ? 'GET' : 'POST') {
 		const ctx = createExecutionContext();
 		const req = new Request('https://cloud-mail.example.test/api/' + path, {
-			method: body === undefined ? 'GET' : 'POST',
+			method,
 			headers: {
 				Authorization: token,
 				'Content-Type': 'application/json',
@@ -58,7 +58,7 @@ it('receives MIME into the signed-in mailbox and handles simulated outbound acce
 			'--isolated-mime',
 			'Content-Type: text/html; charset=UTF-8',
 			'',
-			'<p>Isolated HTML body</p>',
+			'<p>Isolated HTML body</p><img src="https://images.example.test/picture.png">',
 			'--isolated-mime--',
 			'',
 		].join('\r\n');
@@ -100,7 +100,7 @@ it('receives MIME into the signed-in mailbox and handles simulated outbound acce
 		expect(accounts.code, accounts.message).toBe(200);
 		const accountId = accounts.data.find(account => account.email === mailbox)?.accountId;
 		expect(accountId).toBeGreaterThan(0);
-		const folder = type => api('email/list?accountId=' + accountId + '&type=' + type + '&allReceive=0&full=1');
+		const folder = type => api('email/list?accountId=' + accountId + '&type=' + type + '&allReceive=0');
 
 		expect(await deliver(mailbox)).not.toHaveBeenCalled();
 		expect(await deliver('missing@example.test')).toHaveBeenCalledWith('Recipient not found');
@@ -108,10 +108,26 @@ it('receives MIME into the signed-in mailbox and handles simulated outbound acce
 		expect(inbox.code).toBe(200);
 		expect(inbox.data.total).toBe(1);
 		expect(inbox.data.list[0]).toMatchObject({
-			accountId, subject: '隔离收件', sendEmail: 'author@sender.test', senderEmail: 'bounce@sender.test',
-			toEmail: mailbox, content: '<p>Isolated HTML body</p>', status: emailConst.status.RECEIVE,
-			text: expect.stringContaining('Isolated plain body'),
+			subject: '隔离收件', sendEmail: 'author@sender.test',
+			toEmail: mailbox, summary: expect.stringContaining('Isolated HTML body'), status: emailConst.status.RECEIVE,
 		});
+		const emailId = inbox.data.list[0].emailId;
+		expect(inbox.data.list[0]).not.toHaveProperty('content');
+		expect(inbox.data.list[0]).not.toHaveProperty('text');
+		const detail = await api('email/message?emailId=' + emailId);
+		expect(detail.code).toBe(200);
+		expect(detail.data).toMatchObject({ accountId, senderEmail: 'bounce@sender.test' });
+		expect(detail.data.text).toContain('Isolated plain body');
+		expect(detail.data.content).toContain('<p>Isolated HTML body</p>');
+		expect(detail.data.content).toMatch(/src="\/proxy\?[^"]+sig=/);
+		await env.db.prepare('UPDATE email SET summary = NULL WHERE email_id = ?').bind(emailId).run();
+		const found = await api('email/list?accountId=' + accountId +
+			'&type=' + emailConst.type.RECEIVE + '&allReceive=0&searchType=content&text=Isolated%20plain%20body');
+		expect(found.data.total).toBe(1);
+		expect(found.data.list[0].summary).toContain('Isolated HTML body');
+		const stored = await env.db.prepare('SELECT summary, content FROM email WHERE email_id = ?').bind(emailId).first();
+		expect(stored.summary).toBe(found.data.list[0].summary);
+		expect(stored.content).toContain('https://images.example.test/picture.png');
 		const received = await env.db.prepare('SELECT account_id, subject, status FROM email WHERE email_id = ?')
 			.bind(inbox.data.list[0].emailId).first();
 		expect(received).toEqual({ account_id: accountId, subject: '隔离收件', status: emailConst.status.RECEIVE });
@@ -143,6 +159,36 @@ it('receives MIME into the signed-in mailbox and handles simulated outbound acce
 		const delivery = await env.db.prepare('SELECT resend_email_id AS id FROM email WHERE type = ?')
 			.bind(emailConst.type.SEND).first();
 		expect(delivery.id).toBe(providerID);
+		const adminToken = token;
+		expect((await api('allEmail/message?emailId=' + emailId)).code).toBe(200);
+		const member = 'member@example.test';
+		const memberPassword = crypto.randomUUID().slice(0, 20);
+		expect((await api('user/add', { email: member, password: memberPassword })).code).toBe(200);
+		const memberRow = await env.db.prepare('SELECT user_id, type FROM user WHERE email = ?').bind(member).first();
+		const loginMember = await api('login', { email: member, password: memberPassword });
+		expect(loginMember.code).toBe(200);
+		token = loginMember.data.token;
+		expect((await api('email/message?emailId=' + emailId)).code).toBe(404);
+		const adminDetail = 'allEmail/message?emailId=' + emailId;
+		expect((await api(adminDetail)).code).toBe(403);
+		const grant = await env.db.prepare(`
+			INSERT INTO role_perm(role_id, perm_id)
+			SELECT ?, perm_id FROM perm WHERE perm_key = 'all-email:query' RETURNING id
+		`).bind(memberRow.type).first();
+		expect((await api(adminDetail)).code).toBe(200);
+		await env.db.prepare('DELETE FROM role_perm WHERE id = ?').bind(grant.id).run();
+		expect((await api(adminDetail)).code).toBe(403);
+
+		token = adminToken;
+		expect((await api('user/setStatus', { userId: memberRow.user_id, status: userConst.status.BAN }, 'PUT')).code).toBe(200);
+		expect(await env.db.prepare('SELECT key FROM cache WHERE key = ?')
+			.bind(kvConst.AUTH_INFO + memberRow.user_id).first()).toBeNull();
+		token = loginMember.data.token;
+		expect((await api('email/message?emailId=' + emailId)).code).toBe(401);
+
+		token = adminToken;
+		expect((await api('logout', undefined, 'DELETE')).code).toBe(200);
+		expect((await api('email/message?emailId=' + emailId)).code).toBe(401);
 	} finally {
 		vi.unstubAllGlobals();
 	}

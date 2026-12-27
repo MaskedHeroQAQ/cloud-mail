@@ -1,30 +1,34 @@
 import userService from '../service/user-service';
-import { emailIndexCheck, schemaCheck, settingsCheck } from './schema-check.mjs';
+import { emailIndexCheck, preSummarySchemaCheck, schemaCheck, settingsCheck } from './schema-check.mjs';
 
 const dbInit = {
 	async init(c) {
 		if (!(await this.isReady(c))) {
-			await this.intDB(c);
-			// Keep this outside the legacy table batch, which can skip old schema shapes.
-			if (!(await c.env.db.prepare(emailIndexCheck).first('ready'))) {
-				await c.env.db.prepare(
-					'CREATE UNIQUE INDEX IF NOT EXISTS idx_user_email_unique_nocase ON user(email COLLATE NOCASE)'
-				).run();
+			if (!(await c.env.db.prepare(preSummarySchemaCheck).first('ready')) ||
+				!(await c.env.db.prepare(settingsCheck).first('ready'))) {
+				await this.intDB(c);
+				// Keep this outside the legacy table batch, which can skip old schema shapes.
+				if (!(await c.env.db.prepare(emailIndexCheck).first('ready'))) {
+					await c.env.db.prepare(
+						'CREATE UNIQUE INDEX IF NOT EXISTS idx_user_email_unique_nocase ON user(email COLLATE NOCASE)'
+					).run();
+				}
+				await this.v2_3DB(c);
+				await this.v2_4DB(c);
+				await this.v2_5DB(c);
+				await this.v2_6DB(c);
+				await this.v2_7DB(c);
+				await this.v2_8DB(c);
+				await this.v3_0DB(c);
+				await this.v3_1DB(c);
+				await this.v3_2DB(c);
+				await this.v3_3DB(c);
+				await this.v3_4DB(c);
+				await this.v3_5DB(c);
+				await this.v3_6DB(c);
+				await this.v3_7DB(c);
 			}
-			await this.v2_3DB(c);
-			await this.v2_4DB(c);
-			await this.v2_5DB(c);
-			await this.v2_6DB(c);
-			await this.v2_7DB(c);
-			await this.v2_8DB(c);
-			await this.v3_0DB(c);
-			await this.v3_1DB(c);
-			await this.v3_2DB(c);
-			await this.v3_3DB(c);
-			await this.v3_4DB(c);
-			await this.v3_5DB(c);
-			await this.v3_6DB(c);
-			await this.v3_7DB(c);
+			await this.initSummaryAndCache(c);
 			if (!(await this.isReady(c))) {
 				throw new Error('Cloud Mail database migration is incomplete');
 			}
@@ -89,6 +93,26 @@ const dbInit = {
 					WHERE typeof(r.key) = 'integer'
 				), '')
 				WHERE type = 1 AND (unread = 0 OR sender_email = '' OR to_email = '')`)
+		]);
+	},
+
+	async initSummaryAndCache(c) {
+		const db = c.env.db;
+		const hasSummary = () => db.prepare("SELECT 1 FROM pragma_table_info('email') WHERE name = 'summary'").first();
+		if (!(await hasSummary())) {
+			try {
+				await db.prepare('ALTER TABLE email ADD COLUMN summary TEXT DEFAULT NULL').run();
+			} catch (error) {
+				if (!(await hasSummary())) throw error;
+			}
+		}
+		await db.batch([
+			db.prepare(`CREATE TABLE IF NOT EXISTS cache (
+				key TEXT PRIMARY KEY NOT NULL,
+				value TEXT NOT NULL,
+				expire_time INTEGER
+			)`),
+			db.prepare('CREATE INDEX IF NOT EXISTS idx_cache_expire_time ON cache(expire_time)')
 		]);
 	},
 
@@ -171,8 +195,6 @@ const dbInit = {
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_list_account ON email(user_id, account_id, type, is_del, email_id)`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_star_user_email ON star(user_id, email_id)`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_star_email_user ON star(email_id, user_id)`),
-				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_name_nocase ON email(name COLLATE NOCASE)`),
-				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_subject_nocase ON email(subject COLLATE NOCASE)`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_to_email_nocase ON email(to_email COLLATE NOCASE)`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_send_email_nocase ON email(send_email COLLATE NOCASE)`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_noone_id ON email(email_id) WHERE status = 7`),

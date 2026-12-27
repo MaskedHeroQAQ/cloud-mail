@@ -1,6 +1,7 @@
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import account from '../entity/account.js';
 import { att } from '../entity/att.js';
+import cache from '../entity/cache.js';
 import email from '../entity/email.js';
 import folder from '../entity/folder.js';
 import { oauth } from '../entity/oauth.js';
@@ -13,7 +14,7 @@ import { star } from '../entity/star.js';
 import user from '../entity/user.js';
 import verifyRecord from '../entity/verify-record.js';
 
-const tables = [account, att, email, folder, oauth, perm, regKey, rolePerm, role, setting, star, user, verifyRecord];
+const tables = [account, att, cache, email, folder, oauth, perm, regKey, rolePerm, role, setting, star, user, verifyRecord];
 const required = tables.flatMap(table => Object.values(getTableColumns(table))
 	.map(column => [getTableName(table), column.name]));
 const addedColumns = new Set(['email.trash_time', 'email.folder_id', 'setting.trash_clean_days', 'role.folder_count']);
@@ -42,8 +43,12 @@ const checkColumns = columns => `
 	) AND (${emailIndexCheck}) AS ready
 `;
 
+const beforeSummary = required.filter(([table, column]) =>
+	table !== 'cache' && !(table === 'email' && column === 'summary')
+);
 export const schemaCheck = checkColumns(required);
-export const legacySchemaCheck = checkColumns(required.filter(([table, column]) =>
+export const preSummarySchemaCheck = checkColumns(beforeSummary);
+export const legacySchemaCheck = checkColumns(beforeSummary.filter(([table, column]) =>
 	table !== 'folder' && !addedColumns.has(`${table}.${column}`)
 ));
 
