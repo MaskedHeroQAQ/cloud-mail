@@ -200,16 +200,28 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          node --input-type=module <<'NODE'
-          const url = new URL('https://mail.chenyudian.us.kg/api/setting/websiteConfig');
-          url.searchParams.set('verify', process.env.GITHUB_SHA);
-          const response = await fetch(url, {
-            headers: { Authorization: 'public' },
-            signal: AbortSignal.timeout(20000),
-            redirect: 'error'
-          });
-          if (!response.ok || (await response.json()).code !== 200) {
-            throw new Error('Production application initialization failed');
-          }
-          NODE
-          node scripts/check-production.mjs --verify-deployed
+          for attempt in 1 2 3 4; do
+            node --input-type=module <<'NODE'
+            const url = new URL('https://mail.chenyudian.us.kg/api/setting/websiteConfig');
+            url.searchParams.set('verify', process.env.GITHUB_SHA);
+            const response = await fetch(url, {
+              headers: { Authorization: 'public' },
+              signal: AbortSignal.timeout(20000),
+              redirect: 'error'
+            });
+            if (!response.ok || (await response.json()).code !== 200) {
+              throw new Error('Production application initialization failed');
+            }
+            NODE
+            if output=$(node scripts/check-production.mjs --verify-deployed 2>&1); then
+              printf '%s\n' "$output"
+              exit 0
+            fi
+            if [ "$attempt" = 4 ] ||
+               [ "$output" != "Production Worker commit or migrated D1 schema does not match" ]; then
+              printf '%s\n' "$output" >&2
+              exit 1
+            fi
+            echo "Waiting for the deployed version and migrated schema to become visible."
+            sleep 15
+          done
