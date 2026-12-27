@@ -2,6 +2,7 @@ import { env, SELF } from 'cloudflare:test';
 import { expect, it } from 'vitest';
 import constant from '../src/const/constant.js';
 import kvConst from '../src/const/kv-const.js';
+import { legacySchemaCheck, schemaCheck } from '../src/init/schema-check.mjs';
 
 it('initializes once, preserves existing mail, and retries a failed schema upgrade', async () => {
 	const db = env.db;
@@ -67,6 +68,8 @@ it('completes a partial 3.7 folder migration without deleting or enabling cleanu
 		db.prepare('DROP TABLE folder'),
 		db.prepare('ALTER TABLE setting DROP COLUMN trash_clean_days'),
 	]);
+	expect(await db.prepare(legacySchemaCheck).first('ready')).toBe(1);
+	expect(await db.prepare(schemaCheck).first('ready')).toBe(0);
 	const cached = await env.kv.get(kvConst.SETTING, 'json');
 	await env.kv.put(kvConst.SETTING, JSON.stringify({ ...cached, version: 300 }));
 	try {

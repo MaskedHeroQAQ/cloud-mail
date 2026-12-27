@@ -15,7 +15,8 @@ import verifyRecord from '../entity/verify-record.js';
 
 const tables = [account, att, email, folder, oauth, perm, regKey, rolePerm, role, setting, star, user, verifyRecord];
 const required = tables.flatMap(table => Object.values(getTableColumns(table))
-	.map(column => `('${getTableName(table)}', '${column.name}')`));
+	.map(column => [getTableName(table), column.name]));
+const addedColumns = new Set(['email.trash_time', 'email.folder_id', 'setting.trash_clean_days', 'role.folder_count']);
 
 // Both the previous and the upstream index names are safe if they enforce the same constraint.
 export const emailIndexCheck = `
@@ -30,8 +31,8 @@ export const emailIndexCheck = `
 	) AS ready
 `;
 
-export const schemaCheck = `
-	WITH required(table_name, column_name) AS (VALUES ${required.join(',')})
+const checkColumns = columns => `
+	WITH required(table_name, column_name) AS (VALUES ${columns.map(([t, c]) => `('${t}', '${c}')`).join(',')})
 	SELECT NOT EXISTS (
 		SELECT 1 FROM required
 		WHERE NOT EXISTS (
@@ -40,6 +41,11 @@ export const schemaCheck = `
 		)
 	) AND (${emailIndexCheck}) AS ready
 `;
+
+export const schemaCheck = checkColumns(required);
+export const legacySchemaCheck = checkColumns(required.filter(([table, column]) =>
+	table !== 'folder' && !addedColumns.has(`${table}.${column}`)
+));
 
 export const settingsCheck = `
 	SELECT count(*) = 1 AND coalesce(sum(auto_refresh NOT IN (1, 2)), 0) = 0 AS ready

@@ -1,5 +1,5 @@
 import { appendFileSync } from 'node:fs';
-import { schemaCheck, settingsCheck } from '../src/init/schema-check.mjs';
+import { legacySchemaCheck, schemaCheck, settingsCheck } from '../src/init/schema-check.mjs';
 
 const {
 	CLOUDFLARE_API_TOKEN: token, CLOUDFLARE_ACCOUNT_ID: account,
@@ -51,7 +51,9 @@ try {
 		)
 	`);
 	if (duplicate_groups !== 0) throw new Error('D1 has case-insensitive email collisions; resolve them before deploying');
-	if (!(await query(schemaCheck)).ready || !(await query(settingsCheck)).ready) {
+	const currentSchema = (await query(schemaCheck)).ready;
+	if (!(await query(settingsCheck)).ready ||
+		(!currentSchema && !(await query(legacySchemaCheck)).ready)) {
 		throw new Error('D1 is not ready; production deployment stopped before publishing');
 	}
 
@@ -60,7 +62,12 @@ try {
 	if (current?.length !== 1 || current[0].percentage !== 100) throw new Error('Expected one active production version');
 	const previous = current[0].version_id;
 	const version = await cf(`${script}/versions/${previous}`);
-	if (version.annotations?.['workers/tag'] === commit) {
+	if (process.argv.includes('--verify-deployed')) {
+		if (version.annotations?.['workers/tag'] !== commit || !currentSchema) {
+			throw new Error('Production Worker commit or migrated D1 schema does not match');
+		}
+		console.log('Active Worker commit and migrated schema verified.');
+	} else if (version.annotations?.['workers/tag'] === commit) {
 		appendFileSync(output, 'needed=false\n');
 		console.log('This commit already serves production traffic.');
 	} else {
