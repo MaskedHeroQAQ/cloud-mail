@@ -2,6 +2,7 @@ import { getTableColumns, getTableName } from 'drizzle-orm';
 import account from '../entity/account.js';
 import { att } from '../entity/att.js';
 import email from '../entity/email.js';
+import folder from '../entity/folder.js';
 import { oauth } from '../entity/oauth.js';
 import perm from '../entity/perm.js';
 import regKey from '../entity/reg-key.js';
@@ -12,7 +13,7 @@ import { star } from '../entity/star.js';
 import user from '../entity/user.js';
 import verifyRecord from '../entity/verify-record.js';
 
-const tables = [account, att, email, oauth, perm, regKey, rolePerm, role, setting, star, user, verifyRecord];
+const tables = [account, att, email, folder, oauth, perm, regKey, rolePerm, role, setting, star, user, verifyRecord];
 const required = tables.flatMap(table => Object.values(getTableColumns(table))
 	.map(column => `('${getTableName(table)}', '${column.name}')`));
 

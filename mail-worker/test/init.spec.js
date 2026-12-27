@@ -55,3 +55,28 @@ it('initializes once, preserves existing mail, and retries a failed schema upgra
 	expect(await db.prepare('SELECT * FROM user WHERE user_id = 1').first()).toEqual(oldUser);
 	expect(await db.prepare('SELECT * FROM account').first()).toEqual(oldAccount);
 });
+
+it('completes a partial 3.7 folder migration without deleting or enabling cleanup for existing mail', async () => {
+	const db = env.db;
+	const config = async () => (await SELF.fetch('https://example.test/api/setting/websiteConfig', {
+		headers: { Authorization: 'public' },
+	})).json();
+	expect((await config()).code).toBe(200);
+	await db.batch([
+		db.prepare("INSERT INTO email(user_id, account_id, type, subject, content, unread, send_email, recipient) VALUES (1,1,1,'Legacy','Keep me',0,'admin@example.test','[\"recipient@example.test\"]')"),
+		db.prepare('DROP TABLE folder'),
+		db.prepare('ALTER TABLE setting DROP COLUMN trash_clean_days'),
+	]);
+	const cached = await env.kv.get(kvConst.SETTING, 'json');
+	await env.kv.put(kvConst.SETTING, JSON.stringify({ ...cached, version: 300 }));
+	try {
+		expect((await config()).code).toBe(200);
+		expect(await db.prepare('SELECT count(*) AS n FROM folder').first('n')).toBe(0);
+		expect(await db.prepare('SELECT trash_clean_days FROM setting').first('trash_clean_days')).toBe(0);
+		expect(await db.prepare("SELECT subject, content, unread, sender_email, to_email FROM email WHERE subject='Legacy'").first())
+			.toMatchObject({ subject: 'Legacy', content: 'Keep me', unread: 1, sender_email: 'admin@example.test', to_email: 'recipient@example.test' });
+		expect((await env.kv.get(kvConst.SETTING, 'json')).version).toBe(constant.SETTING_VERSION);
+	} finally {
+		await db.prepare("DELETE FROM email WHERE subject='Legacy'").run();
+	}
+});

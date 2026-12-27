@@ -24,6 +24,7 @@ const dbInit = {
 			await this.v3_4DB(c);
 			await this.v3_5DB(c);
 			await this.v3_6DB(c);
+			await this.v3_7DB(c);
 			if (!(await this.isReady(c))) {
 				throw new Error('Cloud Mail database migration is incomplete');
 			}
@@ -34,6 +35,61 @@ const dbInit = {
 	async isReady(c) {
 		const db = c.env.db;
 		return await db.prepare(schemaCheck).first('ready') && await db.prepare(settingsCheck).first('ready');
+	},
+
+	// 3.7 记录邮件移入回收站的时间，并初始化文件夹、回收站清理和文件夹权限。
+	async v3_7DB(c) {
+		const db = c.env.db;
+		for (const [table, column, definition] of [
+			['email', 'trash_time', 'TEXT'],
+			['email', 'folder_id', 'INTEGER NOT NULL DEFAULT 0'],
+			['setting', 'trash_clean_days', 'INTEGER NOT NULL DEFAULT 0'],
+			['role', 'folder_count', 'INTEGER NOT NULL DEFAULT 5'],
+		]) {
+			const exists = () => db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`)
+				.bind(column).first();
+			if (await exists()) continue;
+			try {
+				await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`).run();
+			} catch (error) {
+				// A concurrent initializer may have added the same column.
+				if (!(await exists())) throw error;
+			}
+		}
+		await db.batch([
+			db.prepare(`CREATE TABLE IF NOT EXISTS folder (
+				folder_id INTEGER PRIMARY KEY AUTOINCREMENT,
+				user_id INTEGER NOT NULL,
+				name TEXT NOT NULL,
+				sort INTEGER NOT NULL DEFAULT 0,
+				create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+			)`),
+			db.prepare('CREATE INDEX IF NOT EXISTS idx_folder_user_sort ON folder(user_id, sort, folder_id)'),
+			db.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_folder_user_name ON folder(user_id, name COLLATE NOCASE)'),
+			db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_folder
+				ON email(user_id, folder_id, is_del, email_id, account_id) WHERE folder_id > 0`),
+			// 前四列支持按用户和状态分页，account_id 用于统计时关联有效邮箱。
+			db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_trash_created
+				ON email(user_id, is_del, create_time, email_id, account_id)
+				WHERE is_del = 2`),
+			db.prepare('CREATE INDEX IF NOT EXISTS idx_email_trash_expiry ON email(is_del, trash_time) WHERE trash_time IS NOT NULL'),
+			// 默认角色的授权在首次初始化时写入，升级时保留已有角色的权限。
+			db.prepare(`INSERT OR IGNORE INTO perm (perm_id, name, perm_key, pid, type, sort) VALUES
+				(37, '文件夹', NULL, 0, 0, 1.1),
+				(38, '文件夹添加', 'folder:add', 37, 2, 0)`),
+			// 旧发件一次回填已读状态和地址，保留已有地址及原始收件人数组。
+			db.prepare(`UPDATE email SET
+				unread = 1,
+				sender_email = COALESCE(NULLIF(sender_email, ''), send_email, ''),
+				to_email = COALESCE(NULLIF(to_email, ''), (
+					SELECT group_concat(NULLIF(trim(CASE r.type
+						WHEN 'object' THEN json_extract(r.value, '$.address')
+						WHEN 'text' THEN r.value END), ''), ', ')
+					FROM json_each(CASE WHEN json_valid(email.recipient) THEN email.recipient ELSE '[]' END) AS r
+					WHERE typeof(r.key) = 'integer'
+				), '')
+				WHERE type = 1 AND (unread = 0 OR sender_email = '' OR to_email = '')`)
+		]);
 	},
 
 	async v3_6DB(c) {
@@ -423,7 +479,7 @@ const dbInit = {
 						description TEXT,
 						user_id INTEGER,
 						is_default INTEGER DEFAULT 0,
-						send_count INTEGER,
+						send_count INTEGER DEFAULT 0,
 						send_type TEXT NOT NULL DEFAULT 'count',
 						account_count INTEGER,
 						avail_domain TEXT NOT NULL DEFAULT '',
@@ -519,7 +575,7 @@ const dbInit = {
 				c.env.db.prepare(`
 					WITH default_permissions(id, perm_id) AS (
 						VALUES (100, 2), (101, 21), (102, 22), (103, 23), (104, 24),
-						       (105, 4), (106, 5), (107, 1), (108, 3)
+						       (105, 4), (106, 5), (107, 1), (108, 37), (109, 38)
 					)
 					INSERT INTO role_perm (id, role_id, perm_id)
 					SELECT id, 1, perm_id FROM default_permissions
@@ -530,7 +586,7 @@ const dbInit = {
 					INSERT INTO role (
 						role_id, name, key, create_time, sort, description, user_id, is_default, send_count, send_type, account_count, avail_domain, ban_email, ban_email_type
 					)
-					SELECT 1, '普通用户', NULL, '0000-00-00 00:00:00', 0, '只有普通使用权限', 0, 1, NULL, 'ban', 10, '', '', 0
+					SELECT 1, '普通用户', NULL, '0000-00-00 00:00:00', 0, '只有普通使用权限', 0, 1, 0, 'count', 10, '', '', 0
 					WHERE NOT EXISTS (SELECT 1 FROM role)
 				`)
 			]);
