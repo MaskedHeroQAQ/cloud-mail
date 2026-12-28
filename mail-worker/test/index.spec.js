@@ -2,6 +2,7 @@ import { SELF } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import proxyService from '../src/service/proxy-service.js';
 import emailUtils from '../src/utils/email-utils.js';
+import jwtUtils from '../src/utils/jwt-utils.js';
 
 describe('mail list preview', () => {
 	it('keeps readable text and omits non-content elements', () => {
@@ -66,4 +67,9 @@ describe('signed image proxy', () => {
 		expect(response.status).toBe(502);
 		expect(await response.text()).toBe('');
 	});
+});
+
+it('reports a missing JWT configuration before creating a login token', async () => {
+	await expect(jwtUtils.generateToken({ env: {} }, {})).rejects.toThrow('JWT secret is not configured');
+	expect(await jwtUtils.verifyToken({ env: {} }, null)).toBeNull();
 });

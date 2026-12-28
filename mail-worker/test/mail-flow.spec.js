@@ -4,6 +4,7 @@ import { expect, it, vi } from 'vitest';
 import worker from '../src/index.js';
 import { emailConst, settingConst, userConst } from '../src/const/entity-const.js';
 import kvConst from '../src/const/kv-const.js';
+import r2Service from '../src/service/r2-service.js';
 
 it('receives MIME into the signed-in mailbox and handles simulated outbound acceptance and rejection', async () => {
 	const mailbox = 'admin@example.test';
@@ -42,7 +43,7 @@ it('receives MIME into the signed-in mailbox and handles simulated outbound acce
 		return res.json();
 	}
 
-	async function deliver(to) {
+	async function deliver(to, withAttachment = false) {
 		const mime = [
 			'From: Fixture Sender <author@sender.test>',
 			'To: ' + to,
@@ -59,6 +60,13 @@ it('receives MIME into the signed-in mailbox and handles simulated outbound acce
 			'Content-Type: text/html; charset=UTF-8',
 			'',
 			'<p>Isolated HTML body</p><img src="https://images.example.test/picture.png">',
+			...(withAttachment ? [
+				'--isolated-mime',
+				'Content-Type: text/plain; name="fixture.txt"',
+				'Content-Disposition: attachment; filename="fixture.txt"',
+				'',
+				'Synthetic attachment',
+			] : []),
 			'--isolated-mime--',
 			'',
 		].join('\r\n');
@@ -159,6 +167,49 @@ it('receives MIME into the signed-in mailbox and handles simulated outbound acce
 		const delivery = await env.db.prepare('SELECT resend_email_id AS id FROM email WHERE type = ?')
 			.bind(emailConst.type.SEND).first();
 		expect(delivery.id).toBe(providerID);
+		// The stable receive path keeps the body and avoids indexing an object that never uploaded.
+		const put = vi.spyOn(r2Service, 'putObj').mockRejectedValue(new Error('Synthetic R2 failure'));
+		try {
+			expect(await deliver(mailbox, true)).not.toHaveBeenCalled();
+			expect(put).toHaveBeenCalledTimes(1);
+			const receivedAfterFault = await folder(emailConst.type.RECEIVE);
+			expect(receivedAfterFault.data.total).toBe(2);
+			const receivedId = receivedAfterFault.data.list[0].emailId;
+			expect(await env.db.prepare('SELECT count(*) AS n FROM attachments WHERE email_id = ?')
+				.bind(receivedId).first('n')).toBe(0);
+			const recovered = await api('email/message?emailId=' + receivedId);
+			expect(recovered.data.text).toContain('Isolated plain body');
+
+			// A provider acceptance cannot be undone if the later attachment upload fails.
+			rejectOutbound = false;
+			const outbound = {
+				...send, subject: 'Accepted before R2 failure',
+				attachments: [{ filename: 'fixture.txt', type: 'text/plain', content: btoa('fixture') }],
+			};
+			for (let attempt = 0; attempt < 2; attempt++) {
+				expect((await api('email/send', outbound)).code).not.toBe(200);
+			}
+			expect(requests.filter(item => item.subject === outbound.subject)).toHaveLength(2);
+			expect(put).toHaveBeenCalledTimes(3);
+
+			const failedD1 = 'Accepted before D1 failure';
+			await env.db.prepare(`
+				CREATE TRIGGER reject_fixture_insert BEFORE INSERT ON email
+				WHEN NEW.subject = 'Accepted before D1 failure'
+				BEGIN SELECT RAISE(ABORT, 'Synthetic D1 failure'); END
+			`).run();
+			try {
+				expect((await api('email/send', { ...send, subject: failedD1 })).code).not.toBe(200);
+				expect(requests.filter(item => item.subject === failedD1)).toHaveLength(1);
+				expect(await env.db.prepare('SELECT count(*) AS n FROM email WHERE subject = ?')
+					.bind(failedD1).first('n')).toBe(0);
+			} finally {
+				await env.db.prepare('DROP TRIGGER reject_fixture_insert').run();
+			}
+		} finally {
+			put.mockRestore();
+		}
+
 		const adminToken = token;
 		expect((await api('allEmail/message?emailId=' + emailId)).code).toBe(200);
 		const member = 'member@example.test';

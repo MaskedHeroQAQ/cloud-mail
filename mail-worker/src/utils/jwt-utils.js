@@ -61,8 +61,9 @@ const jwtUtils = {
 	},
 
 	async verifyToken(c, token) {
-		const secret = secretOf(c);
+		if (!token) return null;
 		try {
+			const secret = secretOf(c);
 			const [headerB64, payloadB64, signatureB64] = token.split('.');
 
 			if (!headerB64 || !payloadB64 || !signatureB64) return null;
