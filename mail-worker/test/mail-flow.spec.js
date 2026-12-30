@@ -43,7 +43,10 @@ it('receives MIME into the signed-in mailbox and handles simulated outbound acce
 		return res.json();
 	}
 
-	async function deliver(to, withAttachment = false) {
+	const binary = Uint8Array.of(0, 0xff, 0x80, 0xc3, 0x28, 0xfe);
+	const encoder = new TextEncoder();
+
+	async function deliver(to, withAttachment = false, raw) {
 		const mime = [
 			'From: Fixture Sender <author@sender.test>',
 			'To: ' + to,
@@ -55,28 +58,45 @@ it('receives MIME into the signed-in mailbox and handles simulated outbound acce
 			'--isolated-mime',
 			'Content-Type: text/plain; charset=UTF-8',
 			'',
-			'Isolated plain body',
+			'Isolated plain body 跨块📧',
 			'--isolated-mime',
 			'Content-Type: text/html; charset=UTF-8',
 			'',
 			'<p>Isolated HTML body</p><img src="https://images.example.test/picture.png">',
 			...(withAttachment ? [
 				'--isolated-mime',
-				'Content-Type: text/plain; name="fixture.txt"',
-				'Content-Disposition: attachment; filename="fixture.txt"',
+				'Content-Type: application/octet-stream; name="fixture.bin"',
+				'Content-Disposition: attachment; filename="fixture.bin"',
+				'Content-Transfer-Encoding: binary',
 				'',
-				'Synthetic attachment',
+				'<fixture-binary-bytes>',
 			] : []),
 			'--isolated-mime--',
 			'',
 		].join('\r\n');
+		raw ??= new ReadableStream({
+			start(controller) {
+				const [start, end] = mime.split('<fixture-binary-bytes>');
+				const prefix = encoder.encode(start);
+				const split = encoder.encode(start.slice(0, start.indexOf('跨块📧'))).length + 1;
+				controller.enqueue(prefix.slice(0, split));
+				controller.enqueue(prefix.slice(split, split + 1));
+				controller.enqueue(prefix.slice(split + 1));
+				if (withAttachment) {
+					controller.enqueue(binary.slice(0, 4));
+					controller.enqueue(binary.slice(4));
+					controller.enqueue(encoder.encode(end));
+				}
+				controller.close();
+			},
+		});
 		const ctx = createExecutionContext();
 		const setReject = vi.fn();
 		const forward = vi.fn(() => { throw new Error('External forwarding is disabled in this test'); });
 		await worker.email({
 			from: 'bounce@sender.test',
 			to,
-			raw: new Response(mime).body,
+			raw,
 			setReject,
 			forward,
 		}, env, ctx);
@@ -125,7 +145,7 @@ it('receives MIME into the signed-in mailbox and handles simulated outbound acce
 		const detail = await api('email/message?emailId=' + emailId);
 		expect(detail.code).toBe(200);
 		expect(detail.data).toMatchObject({ accountId, senderEmail: 'bounce@sender.test' });
-		expect(detail.data.text).toContain('Isolated plain body');
+		expect(detail.data.text).toContain('Isolated plain body 跨块📧');
 		expect(detail.data.content).toContain('<p>Isolated HTML body</p>');
 		expect(detail.data.content).toMatch(/src="\/proxy\?[^"]+sig=/);
 		await env.db.prepare('UPDATE email SET summary = NULL WHERE email_id = ?').bind(emailId).run();
@@ -208,6 +228,28 @@ it('receives MIME into the signed-in mailbox and handles simulated outbound acce
 			}
 		} finally {
 			put.mockRestore();
+		}
+
+		const saveBinary = vi.spyOn(r2Service, 'putObj').mockResolvedValue(undefined);
+		try {
+			expect(await deliver(mailbox, true)).not.toHaveBeenCalled();
+			expect(saveBinary).toHaveBeenCalledOnce();
+			const uploaded = saveBinary.mock.calls[0][2];
+			expect(new Uint8Array(uploaded)).toEqual(binary);
+			const latestMail = (await folder(emailConst.type.RECEIVE)).data.list[0];
+			const attachment = await env.db.prepare('SELECT filename, size FROM attachments WHERE email_id = ?')
+				.bind(latestMail.emailId).first();
+			expect(attachment).toEqual({ filename: 'fixture.bin', size: binary.length });
+
+			const before = await env.db.prepare('SELECT count(*) AS n FROM email').first('n');
+			const broken = new ReadableStream({
+				pull(controller) { controller.error(new Error('Synthetic stream failure')); },
+			});
+			await expect(deliver(mailbox, false, broken)).rejects.toThrow('Synthetic stream failure');
+			expect(await env.db.prepare('SELECT count(*) AS n FROM email').first('n')).toBe(before);
+			expect(saveBinary).toHaveBeenCalledOnce();
+		} finally {
+			saveBinary.mockRestore();
 		}
 
 		const adminToken = token;
