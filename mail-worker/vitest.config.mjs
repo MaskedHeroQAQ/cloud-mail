@@ -7,6 +7,7 @@ export default defineConfig({
 		main: './src/index.js',
 		miniflare: {
 			compatibilityDate: '2025-06-04',
+			compatibilityFlags: ['nodejs_als'],
 			d1Databases: ['db'],
 			kvNamespaces: ['kv'],
 			bindings: {
