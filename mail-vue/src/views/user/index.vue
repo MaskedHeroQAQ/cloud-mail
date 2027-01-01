@@ -199,7 +199,7 @@
         </el-button>
       </div>
     </el-dialog>
-    <el-dialog class="account-dialog" v-model="accountShow" :title="t('userAccount')" @closed="resetAccountList" >
+    <el-dialog class="account-dialog" v-model="accountShow" :title="t('userAccount')" @close="resetAccountList" >
       <el-table :data="accountList" style="height: 480px" v-loading="accountLoading" element-loading-background="transparent" :empty-text="accountLoading ? '' : null">
         <el-table-column property="email" :label="t('emailAccount')" >
           <template #default="props">
@@ -232,6 +232,8 @@
 
             layout="prev, pager, next"
             :pager-count="3"
+            :current-page="accountParams.num"
+            :page-size="accountParams.size"
             :total="accountParams.total"
             @current-change="accountCurChange"
         />
@@ -239,6 +241,9 @@
     </el-dialog>
     <el-dialog class="account-dialog" v-model="detailsShow" :title="t('userDetails')"  >
       <div class="details">
+        <div class="email-row" :title="userDetails.email">
+          <span class="details-item-title">{{ $t('tabEmailAddress') }}:</span>{{ userDetails.email }}
+        </div>
         <div v-if="userDetails.platform || userDetails.username" class="oauth-details">
           <el-avatar :src="userDetails.avatar" :size="30" class="oauth-avatar"/>
           <span>{{ $t('username') }}：{{ userDetails.username }}</span>
@@ -493,9 +498,10 @@ const tableLoading = ref(true)
 const roleList = reactive([])
 const mySelect = ref({})
 const accountList = reactive([])
+let accountRequest = 0
 const accountParams = reactive({
   size: 10,
-  num: 0,
+  num: 1,
   total: 0,
   userId: 0,
 })
@@ -593,21 +599,24 @@ function deleteAccount(account) {
   });
 }
 function accountCurChange(e) {
+  if (!accountShow.value || accountParams.num === e) return
   accountParams.num = e
   getAccountList()
 }
 
 function resetAccountList() {
+  accountRequest++
+  accountLoading.value = false
   accountList.length = 0
-  accountParams.num = 0
+  accountParams.num = 1
   accountParams.size = 10
   accountParams.total = 0
 }
 
 function openAccountList(userId) {
   accountParams.userId = userId
-  getAccountList(true)
   accountShow.value = true
+  getAccountList()
 }
 
 function openDetails(user) {
@@ -615,14 +624,19 @@ function openDetails(user) {
   detailsShow.value = true;
 }
 
-function getAccountList(loading = false) {
-  accountLoading.value = loading
-  userAllAccount(accountParams.userId,accountParams.num, accountParams.size).then(({list,total}) => {
-    accountList.length = 0
-    accountList.push(...list)
+async function getAccountList() {
+  const request = ++accountRequest
+  accountLoading.value = true
+  try {
+    const {list, total} = await userAllAccount(accountParams.userId, accountParams.num, accountParams.size)
+    if (request !== accountRequest) return
+    accountList.splice(0, accountList.length, ...list)
     accountParams.total = total
-    accountLoading.value = false
-  })
+  } catch {
+    // The shared HTTP client already reports request failures.
+  } finally {
+    if (request === accountRequest) accountLoading.value = false
+  }
 }
 
 function tableFilter(e) {

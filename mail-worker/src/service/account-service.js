@@ -228,25 +228,21 @@ const accountService = {
 
 	async allAccount(c, params) {
 
-		let { userId, num, size } = params
-
-		userId = Number(userId)
-
-		num = Number(num)
-		size = Number(size)
-
-		if (size > 30) {
-			size = 30;
-		}
-
-		num = (num - 1) * size;
-
+		const userId = Number(params.userId);
+		const requestedPage = Number(params.num);
+		const requestedSize = Number(params.size);
+		const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+		const size = Number.isSafeInteger(requestedSize) && requestedSize > 0 ? Math.min(requestedSize, 30) : 10;
+		const offset = Math.min(page - 1, Math.floor(Number.MAX_SAFE_INTEGER / size)) * size;
 		const userRow = await userService.selectByIdIncludeDel(c, userId);
+		const secondary = and(eq(account.userId, userId), ne(account.email, userRow.email));
+		const db = orm(c);
+		const [list, [{ total }]] = await db.batch([
+			db.select().from(account).where(secondary).orderBy(asc(account.accountId)).limit(size).offset(offset),
+			db.select({ total: count() }).from(account).where(secondary),
+		]);
 
-		const list = await orm(c).select().from(account).where(and(eq(account.userId, userId),ne(account.email,userRow.email))).limit(size).offset(num);
-		const { total } = await orm(c).select({ total: count() }).from(account).where(eq(account.userId, userId)).get();
-
-		return { list, total }
+		return { list, total };
 	},
 
 	async physicsDelete(c, params) {
